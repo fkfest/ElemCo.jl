@@ -62,6 +62,7 @@ include("interfaces/molpro.jl")
 include("interfaces/molden.jl")
 include("interfaces/vasp.jl")
 include("interfaces/interfaces.jl")
+include("khubbard/khubbard.jl")
 
 try
   using MKL
@@ -106,6 +107,7 @@ using .Interfaces
 using .TREXIO  # Use the standalone TREXIO module
 using .TrexioInterface
 using .VaspInterface
+using .KHubbard
 
 
 export @mainname, @print_input
