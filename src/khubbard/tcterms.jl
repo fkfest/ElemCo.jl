@@ -169,22 +169,31 @@ function permutations_of(n)
 end
 
 """
-    skeletons(sterms)
+    skeletons(sterms; fold=false)
 
-Skeletons of the spin terms whose output is a canonical block; amplitude factors in their canonical blocks.
+Skeletons of the spin terms, amplitude factors in their canonical blocks. The output:
+- default: only terms whose output is a canonical block (residual-like kinds, computed for the canonical blocks);
+- `fold=true`: every output block mapped onto its canonical block like an amplitude factor (letters permuted, sign).
+  This is for gradients with respect to an amplitude: the full spin-orbital dot product with the amplitude is then
+  the plain dot product of the canonical blocks.
 """
-function skeletons(sterms::Vector{SpinTerm})
+function skeletons(sterms::Vector{SpinTerm}; fold=false)
   dict = Dict{Any,Skeleton}()
   order = Any[]
   for t in sterms
-    ob = findfirst(==(Tuple(t.outspin)), canonical_blocks(length(t.outspin)))
-    ob === nothing && continue
+    if fold
+      ob, out, osign = canonical_amplitude(t.outspin, t.out)
+    else
+      ob = findfirst(==(Tuple(t.outspin)), canonical_blocks(length(t.outspin)))
+      ob === nothing && continue
+      out, osign = collect(t.out), 1
+    end
     hf = only(filter(f -> ishamiltonian(f.name), t.factors))
     amps = [(Symbol(f.name), canonical_amplitude(f.spins, f.letters)...) for f in t.factors if !ishamiltonian(f.name)]
-    sign = prod((a[4] for a in amps); init=1)
+    sign = osign * prod((a[4] for a in amps); init=1)
     best = nothing
     for perm in permutations_of(length(amps))
-      ren = Dict{Char,Int}(c => n for (n, c) in enumerate(t.out))
+      ren = Dict{Char,Int}(c => n for (n, c) in enumerate(out))
       key = Tuple{Symbol,Int,Vector{Int}}[]
       for k in perm
         legs = Int[]
@@ -222,6 +231,9 @@ end
 
 const SKELETONS = Dict{Symbol,Vector{Skeleton}}()
 
+# gradients with respect to t3 (left triples vector): output blocks folded onto the canonical ones
+const FOLD_KINDS = (:l3e, :l3d)
+
 """
     tc_skeletons()
 
@@ -230,7 +242,7 @@ Skeletons of all kinds of the term file (computed once per session).
 function tc_skeletons()
   if isempty(SKELETONS)
     for (k, terms) in read_terms()
-      SKELETONS[Symbol(k)] = skeletons(spin_expand(terms))
+      SKELETONS[Symbol(k)] = skeletons(spin_expand(terms); fold=Symbol(k) in FOLD_KINDS)
     end
   end
   return SKELETONS

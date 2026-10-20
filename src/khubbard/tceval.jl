@@ -82,15 +82,79 @@ end
 # ----------------------------------------------------------------------------- plans
 """
 Weighted marginal of an amplitude factor: per leg the weight (one-leg function, space; function 0: weight 1) and
-the stride in the result (0: the leg is summed).
+the stride in the result (0: the leg is summed); `kpos`: the kept legs in the order of the result's axes.
 """
 struct MargSpec
   name::Symbol
   block::Int
   w::Vector{Tuple{Int,Char}}
   strides::Vector{Int}
+  kpos::Vector{Int}
   len::Int
 end
+
+"""
+Momentum blocks of a pair whose first factor is an amplitude without summed legs (a momentum-conserving marginal
+over all its legs; axes: the outputs of A, then the links): per momentum Q of the output axes the rows (linear
+index over the output axes), the links (linear index over the link axes, momentum -Q) and, in block order (rows
+fastest), the index of every entry in the amplitude's layout data. The pair is then one GEMM per Q on the
+amplitude itself instead of a dense copy of it.
+"""
+struct PairBlocks
+  rows::Vector{Vector{Int}}
+  links::Vector{Vector{Int}}
+  first::Vector{Int}
+  gidx::Vector{Int}
+end
+
+function PairBlocks(m, L::MTLayout, sp::MomSpaces, na::Int)
+  lat, M = sp.lat, sp.lat.M
+  dirs = (-1, -1, 1, 1)                       # doubles layout
+  kp = m.kpos
+  function combos(axes)
+    flows, poss = Int[], Vector{Vector{Int}}()
+    for I in CartesianIndices(Tuple(L.dims[kp[ax]] for ax in axes))
+      flow = lat.zero
+      for (t, ax) in enumerate(axes)
+        q = kp[ax]
+        orb = sp.orbs[L.spaces[q]][I[t]]
+        flow = lat.add[flow, dirs[q] > 0 ? orb : lat.neg[orb]]
+      end
+      push!(flows, flow)
+      push!(poss, collect(Tuple(I)))
+    end
+    return flows, poss
+  end
+  aax, lax = 1:na, na+1:length(kp)
+  fa, pa = combos(aax)
+  fl, pl = combos(lax)
+  rows, links = [Int[] for _ in 1:M], [Int[] for _ in 1:M]
+  for (n, f) in enumerate(fa)
+    push!(rows[f], n)
+  end
+  for (n, f) in enumerate(fl)
+    push!(links[lat.neg[f]], n)
+  end
+  li = LinearIndices(Tuple(L.dims[1:3]))
+  first, gidx = ones(Int, M + 1), Int[]
+  p = zeros(Int, 4)
+  for Q in 1:M
+    for c in links[Q], r in rows[Q]
+      for (t, ax) in enumerate(aax)
+        p[kp[ax]] = pa[r][t]
+      end
+      for (t, ax) in enumerate(lax)
+        p[kp[ax]] = pl[c][t]
+      end
+      push!(gidx, li[p[1], p[2], p[3]])
+    end
+    first[Q+1] = length(gidx) + 1
+  end
+  return PairBlocks(rows, links, first, gidx)
+end
+
+# pairs with a momentum-conserving first factor of at least this many dense entries are done in momentum blocks
+const BLOCKED_PAIR_MIN = 65536
 
 """ product of two marginals over their link legs: A over (outputs of A, links), B over (links, outputs of B) """
 struct PairSpec
@@ -99,6 +163,7 @@ struct PairSpec
   dl::Int               # size of the link legs
   dims::Vector{Int}     # sizes of the outputs of A, then of B
   perm::Vector{Int}     # to ascending output letters (empty: already in order)
+  blk::Union{Nothing,PairBlocks}   # A an amplitude without summed legs: momentum blocks
 end
 
 """ one connected group of amplitude factors: per piece its marginal (> 0) or pair (< 0) """
@@ -121,6 +186,7 @@ struct KindPlan
   margs::Vector{MargSpec}
   pairs::Vector{PairSpec}
   skels::Vector{SkelPlan}
+  need::BitVector       # marginals needed as arrays (not those only used as blocked pair factors)
 end
 
 # output legs of the kinds: spaces, directions, number of canonical blocks
@@ -128,6 +194,7 @@ const KIND_OUT = Dict(:eref => ("", Int[], 1), :energy => ("", Int[], 1), :e3 =>
                       :r2 => ("oovv", [-1, -1, 1, 1], 2), :jd => ("oovv", [-1, -1, 1, 1], 2),
                       :gE => ("oovv", [-1, -1, 1, 1], 2), :gL => ("oovv", [-1, -1, 1, 1], 2),
                       :dr2 => ("oovv", [-1, -1, 1, 1], 2), :t3drv => ("ooovvv", [-1, -1, -1, 1, 1, 1], 2),
+                      :l3e => ("ooovvv", [-1, -1, -1, 1, 1, 1], 2), :l3d => ("ooovvv", [-1, -1, -1, 1, 1, 1], 2),
                       :fo => ("oo", [1, -1], 1), :fv => ("vv", [1, -1], 1))
 
 """ groups of amplitude factors linked by shared letters """
@@ -144,13 +211,34 @@ function linked_groups(sk::Skeleton)
 end
 
 """
-    KindPlan(skels, Lout, nblocks, layouts, wv, pieces)
+    vanishes(sk, Lout, layouts)
+
+Whether a skeleton is zero by momentum conservation: its Hamiltonian vertex has two open indices, one occupied and
+one virtual (a one-body vertex keeps the momentum of a single orbital).
+"""
+function vanishes(sk::Skeleton, Lout::MTLayout, layouts)
+  open = sort([l for l in sk.hams[1].legs if l > 0])
+  all(h -> sort([l for l in h.legs if l > 0]) == open, sk.hams) || error("Hamiltonian factors of a skeleton differ")
+  length(open) == 2 || return false
+  function space(l)
+    l <= sk.nout && return Lout.spaces[l]
+    for a in sk.amps, (q, x) in enumerate(a.legs)
+      x == l && return layouts[a.name].spaces[q]
+    end
+    error("letter $l not found")
+  end
+  return space(open[1]) != space(open[2])
+end
+
+"""
+    KindPlan(skels, Lout, nblocks, layouts, wv, pieces; sp=nothing)
 
 Evaluation plan of one kind of terms: the distinct marginals and pairs of all skeletons and pieces, and per skeleton
 the coefficients, the marginals of its groups and the one-leg functions on the output legs at the vertex.
-`pieces(sk)` gives the separable pieces of a skeleton.
+`pieces(sk)` gives the separable pieces of a skeleton. With the spaces `sp`, pairs whose first factor is an
+amplitude without summed legs are done in momentum blocks.
 """
-function KindPlan(skels::Vector{Skeleton}, Lout::MTLayout, nblocks::Int, layouts, wv, pieces)
+function KindPlan(skels::Vector{Skeleton}, Lout::MTLayout, nblocks::Int, layouts, wv, pieces; sp=nothing)
   margs, mid = MargSpec[], Dict{Any,Int}()
   pairs, pid = PairSpec[], Dict{Any,Int}()
   function margid(A::AmpRef, keep::Vector{Int}, f::Dict{Int,Int})
@@ -164,12 +252,13 @@ function KindPlan(skels::Vector{Skeleton}, Lout::MTLayout, nblocks::Int, layouts
         strides[q] = s
         s *= L.dims[q]
       end
-      push!(margs, MargSpec(A.name, A.block, w, strides, s))
+      push!(margs, MargSpec(A.name, A.block, w, strides, kpos, s))
       length(margs)
     end
   end
   plans = SkelPlan[]
   for sk in skels
+    vanishes(sk, Lout, layouts) && continue
     pcs = pieces(sk)
     isempty(pcs) && continue
     comps = CompPlan[]
@@ -194,7 +283,11 @@ function KindPlan(skels::Vector{Skeleton}, Lout::MTLayout, nblocks::Int, layouts
         ids = map(pcs) do (_, f)
           ia, ib = margid(A, vcat(oa, links), f), margid(B, vcat(links, ob), f)
           -get!(pid, (ia, ib, perm)) do
-            push!(pairs, PairSpec(ia, ib, dl, [Lout.dims[l] for l in order], issorted(perm) ? Int[] : perm))
+            ma = margs[ia]
+            blocked = sp !== nothing && all(!=(0), ma.strides) && layouts[ma.name].spaces == "oovv" &&
+                      ma.len > BLOCKED_PAIR_MIN
+            blk = blocked ? PairBlocks(ma, layouts[ma.name], sp, length(oa)) : nothing
+            push!(pairs, PairSpec(ia, ib, dl, [Lout.dims[l] for l in order], issorted(perm) ? Int[] : perm, blk))
             length(pairs)
           end
         end
@@ -214,7 +307,15 @@ function KindPlan(skels::Vector{Skeleton}, Lout::MTLayout, nblocks::Int, layouts
     end
     push!(plans, SkelPlan(sk.outblock, comps, [c for (c, _) in pcs], W))
   end
-  return KindPlan(Lout, nblocks, margs, pairs, plans)
+  need = falses(length(margs))
+  for sk in plans, c in sk.comps, id in c.ids
+    id > 0 && (need[id] = true)
+  end
+  for p in pairs
+    need[p.b] = true
+    p.blk === nothing && (need[p.a] = true)
+  end
+  return KindPlan(Lout, nblocks, margs, pairs, plans, need)
 end
 
 # ----------------------------------------------------------------------------- kernels
@@ -294,14 +395,15 @@ function eval_skeleton!(O::Array{Float64}, Lout::MTLayout, sk::SkelPlan, mv, pv)
 end
 
 """
-    evaluate(K, layouts, wv, amps)
+    components(K, layouts, wv, amps; need=nothing)
 
-Sum of all skeletons of a kind for the amplitudes `amps` (name => canonical blocks): the canonical output blocks.
-Marginals, pairs and skeletons are distributed over the Julia threads.
+All marginals and pairs of a plan for the amplitudes `amps` (name => canonical blocks), on the Julia threads;
+with `need` only the marginals flagged there (the others are left empty).
 """
-function evaluate(K::KindPlan, layouts, wv, amps::Dict{Symbol,Any})
-  mv = Vector{Vector{Float64}}(undef, length(K.margs))
+function components(K::KindPlan, layouts, wv, amps::Dict{Symbol,Any}; need=K.need)
+  mv = [Float64[] for _ in K.margs]
   Threads.@threads for i in eachindex(K.margs)
+    need === nothing || need[i] || continue
     m = K.margs[i]
     L = layouts[m.name]
     mv[i] = marginal!(zeros(m.len), amps[m.name][m.block], L.lastpos, Tuple(wv[x] for x in m.w), Tuple(m.strides))
@@ -309,9 +411,33 @@ function evaluate(K::KindPlan, layouts, wv, amps::Dict{Symbol,Any})
   pv = Vector{Vector{Float64}}(undef, length(K.pairs))
   Threads.@threads for j in eachindex(K.pairs)
     p = K.pairs[j]
-    X = reshape(mv[p.a], :, p.dl) * reshape(mv[p.b], p.dl, :)
+    B = reshape(mv[p.b], p.dl, :)
+    if p.blk === nothing
+      X = reshape(mv[p.a], :, p.dl) * B
+    else
+      ma = K.margs[p.a]
+      A = amps[ma.name][ma.block]
+      blk = p.blk
+      X = zeros(sum(length, blk.rows), size(B, 2))
+      for Q in eachindex(blk.rows)
+        r, l = blk.rows[Q], blk.links[Q]
+        (isempty(r) || isempty(l)) && continue
+        X[r, :] = reshape(A[view(blk.gidx, blk.first[Q]:blk.first[Q+1]-1)], length(r), length(l)) * B[l, :]
+      end
+    end
     pv[j] = isempty(p.perm) ? vec(X) : vec(permutedims(reshape(X, p.dims...), p.perm))
   end
+  return mv, pv
+end
+
+"""
+    evaluate(K, layouts, wv, amps)
+
+Sum of all skeletons of a kind for the amplitudes `amps` (name => canonical blocks): the canonical output blocks.
+Marginals, pairs and skeletons are distributed over the Julia threads.
+"""
+function evaluate(K::KindPlan, layouts, wv, amps::Dict{Symbol,Any})
+  mv, pv = components(K, layouts, wv, amps)
   nt = max(min(Threads.nthreads(), length(K.skels)), 1)
   tasks = map(1:nt) do t
     Threads.@spawn begin

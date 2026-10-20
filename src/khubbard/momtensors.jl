@@ -129,3 +129,47 @@ function unscaledvec(v::AbstractVector, shape)
   n = prod(shape)
   return [reshape(v[(b-1)*n+1:b*n] ./ sqrt(MULT2[b]), shape) for b in 1:2]
 end
+
+"""
+    DoublesSymmetry(L2)
+
+Index maps of a doubles layout (i, j, a; b from conservation) for the permutations i↔j, a↔b and both: the linear
+index of the permuted entry for every stored entry (0 for absent entries). The canonical blocks store more than the
+physical amplitudes: αα is antisymmetric in (i, j) and in (a, b), and αβ satisfies ``X_{ij}^{ab} = X_{ji}^{ba}``
+(spin flip); the equations act on the physical part only.
+"""
+struct DoublesSymmetry
+  ij::Vector{Int}
+  ab::Vector{Int}
+  ijab::Vector{Int}
+end
+
+function DoublesSymmetry(L::MTLayout)
+  lp = L.lastpos
+  lin = LinearIndices(lp)
+  ij, ab, ijab = zeros(Int, length(lp)), zeros(Int, length(lp)), zeros(Int, length(lp))
+  for I in CartesianIndices(lp)
+    b = lp[I]
+    b == 0 && continue
+    i, j, a = Tuple(I)
+    n = lin[I]
+    ij[n], ab[n], ijab[n] = lin[j, i, a], lin[i, j, b], lin[j, i, b]
+    lp[i, j, b] == a || error("doubles layout not symmetric under a <-> b")
+  end
+  return DoublesSymmetry(ij, ab, ijab)
+end
+
+"""
+    physical(X, S)
+
+Projection of doubles blocks `[αα, αβ]` onto the physical amplitudes (orthogonal in every block).
+"""
+function physical(X, S::DoublesSymmetry)
+  Y = [zero(X[1]), zero(X[2])]
+  @inbounds for n in eachindex(S.ij)
+    S.ij[n] == 0 && continue
+    Y[1][n] = 0.25 * (X[1][n] - X[1][S.ij[n]] - X[1][S.ab[n]] + X[1][S.ijab[n]])
+    Y[2][n] = 0.5 * (X[2][n] + X[2][S.ijab[n]])
+  end
+  return Y
+end

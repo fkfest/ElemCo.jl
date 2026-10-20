@@ -18,6 +18,12 @@ momentum conservation. In each term, conservation at the Hamiltonian vertex foll
 amplitudes are summed over their Hamiltonian legs independently (weighted marginals), and a term is a product of
 marginals on the momentum-conserving output entries. No contraction over the three-body legs is needed.
 
+The triples correction never stores T3: E3 and the feedback ``1/4 ℓ⋅dR_2`` are linear in T3, so they are
+``T_3⋅L_3`` with left triples vectors from the generated gradients with respect to T3. T3 and the left vectors are
+built slice by slice (positions of one virtual index), each group of skeletons as one GEMM per conserved momentum
+(see `t3eval.jl`). The Newton and Λ solvers work in the space of physical amplitudes (antisymmetric, spin-flip
+symmetric), where the Jacobian has no null space.
+
 ```julia
 lat = KHubbard.KLattice((3, 4))
 tc = KHubbard.TCHubbardCC(lat, 10, 4.0, -0.541472321406328)
@@ -37,6 +43,7 @@ include("klattice.jl")
 include("momtensors.jl")
 include("tcterms.jl")
 include("tceval.jl")
+include("t3eval.jl")
 include("tcccd.jl")
 
 end
