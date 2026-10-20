@@ -111,21 +111,25 @@ function PairBlocks(m, L::MTLayout, sp::MomSpaces, na::Int)
   lat, M = sp.lat, sp.lat.M
   dirs = (-1, -1, 1, 1)                       # doubles layout
   kp = m.kpos
+  # flows and positions of the combinations of some axes (axis t: amplitude leg kp[t])
   function combos(axes)
-    flows, poss = Int[], Vector{Vector{Int}}()
-    for I in CartesianIndices(Tuple(L.dims[kp[ax]] for ax in axes))
+    dims = Tuple(L.dims[kp[ax]] for ax in axes)
+    N = prod(dims; init=1)
+    flows = Vector{Int}(undef, N)
+    pos = Matrix{Int}(undef, length(axes), N)
+    for (n, I) in enumerate(CartesianIndices(dims))
       flow = lat.zero
       for (t, ax) in enumerate(axes)
         q = kp[ax]
         orb = sp.orbs[L.spaces[q]][I[t]]
         flow = lat.add[flow, dirs[q] > 0 ? orb : lat.neg[orb]]
+        pos[t, n] = I[t]
       end
-      push!(flows, flow)
-      push!(poss, collect(Tuple(I)))
+      flows[n] = flow
     end
-    return flows, poss
+    return flows, pos
   end
-  aax, lax = 1:na, na+1:length(kp)
+  aax, lax = collect(1:na), collect(na+1:length(kp))
   fa, pa = combos(aax)
   fl, pl = combos(lax)
   rows, links = [Int[] for _ in 1:M], [Int[] for _ in 1:M]
@@ -136,19 +140,22 @@ function PairBlocks(m, L::MTLayout, sp::MomSpaces, na::Int)
     push!(links[lat.neg[f]], n)
   end
   li = LinearIndices(Tuple(L.dims[1:3]))
-  first, gidx = ones(Int, M + 1), Int[]
+  first = ones(Int, M + 1)
+  gidx = Vector{Int}(undef, sum(length(rows[Q]) * length(links[Q]) for Q in 1:M))
   p = zeros(Int, 4)
-  for Q in 1:M
+  n = 0
+  @inbounds for Q in 1:M
     for c in links[Q], r in rows[Q]
-      for (t, ax) in enumerate(aax)
-        p[kp[ax]] = pa[r][t]
+      for t in eachindex(aax)
+        p[kp[aax[t]]] = pa[t, r]
       end
-      for (t, ax) in enumerate(lax)
-        p[kp[ax]] = pl[c][t]
+      for t in eachindex(lax)
+        p[kp[lax[t]]] = pl[t, c]
       end
-      push!(gidx, li[p[1], p[2], p[3]])
+      n += 1
+      gidx[n] = li[p[1], p[2], p[3]]
     end
-    first[Q+1] = length(gidx) + 1
+    first[Q+1] = n + 1
   end
   return PairBlocks(rows, links, first, gidx)
 end
@@ -236,11 +243,13 @@ end
 Evaluation plan of one kind of terms: the distinct marginals and pairs of all skeletons and pieces, and per skeleton
 the coefficients, the marginals of its groups and the one-leg functions on the output legs at the vertex.
 `pieces(sk)` gives the separable pieces of a skeleton. With the spaces `sp`, pairs whose first factor is an
-amplitude without summed legs are done in momentum blocks.
+amplitude without summed legs (and more than `blockmin` dense entries) are done in momentum blocks.
 """
-function KindPlan(skels::Vector{Skeleton}, Lout::MTLayout, nblocks::Int, layouts, wv, pieces; sp=nothing)
+function KindPlan(skels::Vector{Skeleton}, Lout::MTLayout, nblocks::Int, layouts, wv, pieces; sp=nothing,
+                  blockmin=BLOCKED_PAIR_MIN)
   margs, mid = MargSpec[], Dict{Any,Int}()
   pairs, pid = PairSpec[], Dict{Any,Int}()
+  blocks = Dict{Tuple{Int,Int},PairBlocks}()     # by (first factor, number of its output axes)
   function margid(A::AmpRef, keep::Vector{Int}, f::Dict{Int,Int})
     L = layouts[A.name]
     w = [(A.legs[q] in keep ? 0 : get(f, A.legs[q], 0), L.spaces[q]) for q in eachindex(A.legs)]
@@ -285,8 +294,9 @@ function KindPlan(skels::Vector{Skeleton}, Lout::MTLayout, nblocks::Int, layouts
           -get!(pid, (ia, ib, perm)) do
             ma = margs[ia]
             blocked = sp !== nothing && all(!=(0), ma.strides) && layouts[ma.name].spaces == "oovv" &&
-                      ma.len > BLOCKED_PAIR_MIN
-            blk = blocked ? PairBlocks(ma, layouts[ma.name], sp, length(oa)) : nothing
+                      ma.len > blockmin
+            blk = blocked ? get!(() -> PairBlocks(ma, layouts[ma.name], sp, length(oa)), blocks, (ia, length(oa))) :
+                  nothing
             push!(pairs, PairSpec(ia, ib, dl, [Lout.dims[l] for l in order], issorted(perm) ? Int[] : perm, blk))
             length(pairs)
           end
