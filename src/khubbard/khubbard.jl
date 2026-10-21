@@ -34,12 +34,19 @@ evaluations, for checks):
   summed over the orbit representatives of the slice index with the orbit sizes as weights.
 On 12x12 with 122 electrons they reduce the triples GEMM work 14x and the doubles assembly 16x.
 
+Lattices (`KLattice`): rectangular (`dims`) or any superlattice (`cell`, rows = lattice vectors, e.g. the tilted
+clusters `[n n; -n n]`), with a twist of the boundary conditions. The optimal ``J`` of the reference determinant
+(PRB 99, 075119) is `tc_jopt`, its TC energy ``⟨Φ|H̄|Φ⟩`` `tc_reference_energy`.
+
 ```julia
 lat = KHubbard.KLattice((3, 4))
-tc = KHubbard.TCHubbardCC(lat, 10, 4.0, -0.541472321406328)
+J = KHubbard.tc_jopt(lat, 10, 4.0)         # -0.541472321406328
+tc = KHubbard.TCHubbardCC(lat, 10, 4.0, J)
 t2, info = KHubbard.solve_tcccd(tc)
 l2, linfo = KHubbard.solve_lambda(tc, t2)
 res = KHubbard.tc_triples(tc, t2, l2)      # E3, dE_Lambda, dE_T2
+lat6 = KHubbard.KLattice((6, 6); twist=(0, 0.5))   # periodic along x, antiperiodic along y
+lat50 = KHubbard.KLattice([5 5; -5 5])               # tilted 50-site cluster
 ```
 """
 module KHubbard
@@ -47,9 +54,10 @@ using LinearAlgebra
 using Printf
 
 export KLattice, TCHubbardCC, tc_energy, tc_residual, tc_jacobian, tc_jacobian_t, tc_lambda_rhs
-export solve_tcccd, solve_lambda, tc_triples
+export solve_tcccd, solve_lambda, tc_triples, tc_jopt, tc_reference_energy
 
 include("klattice.jl")
+include("jopt.jl")
 include("momtensors.jl")
 include("tcterms.jl")
 include("tceval.jl")

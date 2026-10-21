@@ -103,7 +103,7 @@ function TCHubbardCC(lat::KLattice, nelec::Integer, U::Real, J::Real; method::Sy
     plans[kind] = kplans[n]
   end
   pg = symmetry ? point_group(lat) : [collect(1:lat.M)]
-  symt = symmetry ? SymTable(L2, sp, pg) : nothing
+  symt = length(pg) > 1 ? SymTable(L2, sp, pg) : nothing
   none = Dict{Symbol,Any}()
   f = zeros(lat.M)
   f[sp.orbs['o']] .= -evaluate(plans[:fo], layouts, wv, none)[1]
