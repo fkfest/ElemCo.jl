@@ -30,8 +30,10 @@ Separable pieces (coefficient, [(index, function)]) of a factor of the bare TC H
 - ``g = (U [↑↓↑↓] + a ε(k_r) + b ε(k_p))/M``,
 - ``w = (ab/M^2) ε(k_p + k_q - k_t) = (ab/M^2) Σ_v (-2t_v) \\cos(α + β - γ)`` with ``α = k_p⋅v``,
   ``β = k_q⋅v``, ``γ = k_t⋅v`` and ``\\cos(α+β-γ) = cα cβ cγ - sα sβ cγ + sα cβ sγ + cα sβ sγ``.
+- `s` (TC-DCD spin-free direct integral): the given pieces `spieces` (4 × those of the αβ energy gradient).
 """
-function ham_pieces(name::Char, isU::Bool, U, a, b, M, hops)
+function ham_pieces(name::Char, isU::Bool, U, a, b, M, hops, spieces=nothing)
+  name == 's' && return spieces
   P = Tuple{Float64,Vector{Tuple{Int,Int}}}[]
   if name == 'h'
     push!(P, (1.0, [(1, FEPS)]))
@@ -52,14 +54,15 @@ function ham_pieces(name::Char, isU::Bool, U, a, b, M, hops)
 end
 
 """
-    skeleton_pieces(sk, fun, occ, U, a, b, M, hops)
+    skeleton_pieces(sk, fun, occ, U, a, b, M, hops, spieces=nothing)
 
 Pieces of all Hamiltonian factors of a skeleton, the traced index pairs summed over the occupied orbitals, merged
-by their functions on the skeleton letters: [(coefficient, letter => function)].
+by their functions on the skeleton letters: [(coefficient, letter => function)]. `spieces`: pieces of the TC-DCD
+factor `s` (see [`ham_pieces`](@ref)).
 """
-function skeleton_pieces(sk::Skeleton, fun, occ, U, a, b, M, hops)
+function skeleton_pieces(sk::Skeleton, fun, occ, U, a, b, M, hops, spieces=nothing)
   acc = Dict{Vector{Tuple{Int,Int}},Float64}()
-  for h in sk.hams, (c, fl) in ham_pieces(h.name, h.isU, U, a, b, M, hops)
+  for h in sk.hams, (c, fl) in ham_pieces(h.name, h.isU, U, a, b, M, hops, spieces)
     coef = c * h.coef
     fpos = Dict(fl)
     sig = Tuple{Int,Int}[]
@@ -202,7 +205,9 @@ const KIND_OUT = Dict(:eref => ("", Int[], 1), :energy => ("", Int[], 1), :e3 =>
                       :gE => ("oovv", [-1, -1, 1, 1], 2), :gL => ("oovv", [-1, -1, 1, 1], 2),
                       :dr2 => ("oovv", [-1, -1, 1, 1], 2), :t3drv => ("ooovvv", [-1, -1, -1, 1, 1, 1], 2),
                       :l3e => ("ooovvv", [-1, -1, -1, 1, 1, 1], 2), :l3d => ("ooovvv", [-1, -1, -1, 1, 1, 1], 2),
-                      :fo => ("oo", [1, -1], 1), :fv => ("vv", [1, -1], 1))
+                      :fo => ("oo", [1, -1], 1), :fv => ("vv", [1, -1], 1),
+                      :r2d => ("oovv", [-1, -1, 1, 1], 2), :jdd => ("oovv", [-1, -1, 1, 1], 2),
+                      :gLd => ("oovv", [-1, -1, 1, 1], 2))
 
 """ groups of amplitude factors linked by shared letters """
 function linked_groups(sk::Skeleton)

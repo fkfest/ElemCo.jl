@@ -57,9 +57,11 @@ struct SpinTerm
 end
 
 # allowed spins of the Hamiltonian factors (h[p,q], g[p,q,r,s] for a+p a+q a_s a_r, w[p,q,r,s,t,u] for
-# a+p a+q a+r a_u a_t a_s; U only in g (up, dn, up, dn)); amplitudes and outputs conserve spin
+# a+p a+q a+r a_u a_t a_s; U only in g (up, dn, up, dn)); s[k,l,c,d]: spin-free direct integral of TC-DCD
+# (spin(k) = spin(c), spin(l) = spin(d), the same value in every spin block); amplitudes and outputs conserve spin
 const HAMRULES = Dict("h" => (Int8[0, 0], Int8[1, 1]), "g" => (Int8[0, 1, 0, 1], Int8[1, 0, 1, 0]),
-                      "w" => (Int8[0, 1, 1, 0, 1, 1], Int8[1, 0, 0, 1, 0, 0]))
+                      "w" => (Int8[0, 1, 1, 0, 1, 1], Int8[1, 0, 0, 1, 0, 0]),
+                      "s" => (Int8[0, 0, 0, 0], Int8[0, 1, 0, 1], Int8[1, 0, 1, 0], Int8[1, 1, 1, 1]))
 ishamiltonian(name::AbstractString) = haskey(HAMRULES, name)
 
 function spin_conserving(s)

@@ -1,10 +1,14 @@
 # TC-CCD, Λ and TC-CCD(T)_Λ: setup, residuals, solvers.
 
 """
-    TCHubbardCC(lat, nelec, U, J)
+    TCHubbardCC(lat, nelec, U, J; method=:ccd)
 
-TC-CCD equations for the closed-shell RHF determinant of `nelec` electrons on lattice `lat` with on-site repulsion
-`U` and correlation parameter `J` (``τ = J Σ_i n_{i↑} n_{i↓}``).
+TC-CCD (`method=:ccd`) or TC-DCD (`method=:dcd`) equations for the closed-shell RHF determinant of `nelec`
+electrons on lattice `lat` with on-site repulsion `U` and correlation parameter `J` (``τ = J Σ_i n_{i↑} n_{i↓}``).
+
+TC-DCD is Molpro's `ugjkdcd` with SPINADAPT=2: the quadratic ladder dropped, the mosaics halved, the quadratic ring
+and crossed ring with the spin-free direct integral ``(ck|dl) = A[kα lβ cα dβ]`` of the antisymmetrised effective
+integral A in all spin blocks; the three-body terms as in TC-CCD. Λ and the triples follow from its equations.
 
 Contents: the evaluation plans of the doubles kinds of terms, the Fock diagonal `f` (normal-ordered TC Fock
 operator, over the orbitals), the reference energy `eref` and the doubles denominators `D2`
@@ -26,20 +30,34 @@ struct TCHubbardCC
   eref::Float64
   D2::Array{Float64,3}
   sym::DoublesSymmetry
+  method::Symbol
+  kinds::Dict{Symbol,Symbol}    # residual, Jacobian and transposed Jacobian kinds of the method
   lazy::Dict{Any,Any}
 end
 
-const DOUBLES_KINDS = (:eref, :energy, :r2, :jd, :gE, :gL, :fo, :fv)
+const METHOD_KINDS = Dict(:ccd => Dict(:r2 => :r2, :jd => :jd, :gL => :gL),
+                          :dcd => Dict(:r2 => :r2d, :jd => :jdd, :gL => :gLd))
+const SHARED_KINDS = (:eref, :energy, :gE, :fo, :fv)
 const T3_KINDS = (:t3drv, :l3e, :l3d)        # triples slice by slice (no stored T3)
 const STORED_KINDS = (:t3drv, :e3, :dr2)     # triples with a stored T3 (small lattices, checks)
 
+"""
+    ham_pieces_function(lat, sp, U, J)
+
+Function giving the separable pieces of a skeleton. The TC-DCD factor `s` gets 4 × the pieces of the αβ block of the
+energy gradient (gE), with its indices k, l, c, d on the gradient's outputs.
+"""
 function ham_pieces_function(lat::KLattice, sp::MomSpaces, U, J)
   fun = one_leg_functions(lat)
   a, b = exp(-J) - 1.0, exp(J) - 1.0
-  return sk -> skeleton_pieces(sk, fun, sp.orbs['o'], U, a, b, lat.M, lat.hops)
+  occ = sp.orbs['o']
+  gab = only(filter(sk -> sk.outblock == 2, tc_skeletons()[:gE]))
+  spieces = [(4c, sort!([(l, fid) for (l, fid) in f])) for (c, f) in skeleton_pieces(gab, fun, occ, U, a, b, lat.M, lat.hops)]
+  return sk -> skeleton_pieces(sk, fun, occ, U, a, b, lat.M, lat.hops, spieces)
 end
 
-function TCHubbardCC(lat::KLattice, nelec::Integer, U::Real, J::Real)
+function TCHubbardCC(lat::KLattice, nelec::Integer, U::Real, J::Real; method::Symbol=:ccd)
+  haskey(METHOD_KINDS, method) || error("unknown method $method (:ccd or :dcd)")
   (iseven(nelec) && 0 < nelec ÷ 2 <= lat.M) || error("closed shell needed: $nelec electrons on $(lat.M) sites")
   nocc = nelec ÷ 2
   if nocc < lat.M && lat.eps[nocc+1] - lat.eps[nocc] < 1e-9
@@ -56,8 +74,9 @@ function TCHubbardCC(lat::KLattice, nelec::Integer, U::Real, J::Real)
     end
   end
   pieces = ham_pieces_function(lat, sp, U, J)
+  kinds = METHOD_KINDS[method]
   plans = Dict{Symbol,KindPlan}()
-  for kind in DOUBLES_KINDS
+  for kind in (SHARED_KINDS..., values(kinds)...)
     spaces, dirs, nb = KIND_OUT[kind]
     plans[kind] = KindPlan(tc_skeletons()[kind], MTLayout(sp, spaces, dirs), nb, layouts, wv, pieces; sp)
   end
@@ -68,22 +87,22 @@ function TCHubbardCC(lat::KLattice, nelec::Integer, U::Real, J::Real)
   eref = evaluate(plans[:eref], layouts, wv, none)[1][]
   D2 = mt_from_func(sp, L2, o -> f[o[1]] + f[o[2]] - f[o[3]] - f[o[4]])
   return TCHubbardCC(lat, nelec, Float64(U), Float64(J), sp, L2, layouts, wv, plans, f, eref, D2, DoublesSymmetry(L2),
-                     Dict{Any,Any}())
+                     method, kinds, Dict{Any,Any}())
 end
 
 evaluate(tc::TCHubbardCC, kind::Symbol; amps...) = evaluate(tc.plans[kind], tc.layouts, tc.wv, Dict{Symbol,Any}(amps))
 
-""" TC-CCD energy ``E_{ref} + ⟨Φ|(H̄ T_2)_c|Φ⟩`` """
+""" energy ``E_{ref} + ⟨Φ|(H̄ T_2)_c|Φ⟩`` (TC-CCD and TC-DCD) """
 tc_energy(tc::TCHubbardCC, t2) = tc.eref + evaluate(tc, :energy; t2)[1][]
 
-""" doubles residual ``⟨D|(H̄ e^{T_2})_c|Φ⟩`` (canonical blocks) """
-tc_residual(tc::TCHubbardCC, t2) = evaluate(tc, :r2; t2)
+""" doubles residual (canonical blocks): ``⟨D|(H̄ e^{T_2})_c|Φ⟩`` for TC-CCD, its DCD form for TC-DCD """
+tc_residual(tc::TCHubbardCC, t2) = evaluate(tc, tc.kinds[:r2]; t2)
 
 """ Jacobian of the residual applied to `d2` """
-tc_jacobian(tc::TCHubbardCC, t2, d2) = evaluate(tc, :jd; t2, d2)
+tc_jacobian(tc::TCHubbardCC, t2, d2) = evaluate(tc, tc.kinds[:jd]; t2, d2)
 
 """ transposed Jacobian applied to the left vector `l2` (Lagrangian ``E + 1/4 Σ λ R``) """
-tc_jacobian_t(tc::TCHubbardCC, t2, l2) = evaluate(tc, :gL; t2, l2)
+tc_jacobian_t(tc::TCHubbardCC, t2, l2) = evaluate(tc, tc.kinds[:gL]; t2, l2)
 
 """ right-hand side of the Λ equations, ``-∂E/∂T_2`` """
 tc_lambda_rhs(tc::TCHubbardCC, t2) = [-x for x in evaluate(tc, :gE; t2)]

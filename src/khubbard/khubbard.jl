@@ -3,9 +3,9 @@
 
 Transcorrelated coupled cluster for the momentum-space Hubbard model with the full three-body part of the
 similarity-transformed Hamiltonian ``H̄ = e^{-τ} H e^{τ}``, ``τ = J Σ_i n_{i↑} n_{i↓}``:
-- TC-CCD by Newton–Krylov,
-- its Λ equations,
-- the perturbative triples correction TC-CCD(T)_Λ.
+- TC-CCD by Newton–Krylov, and TC-DCD (`method=:dcd`, as Molpro's `ugjkdcd` with SPINADAPT=2),
+- their Λ equations,
+- the perturbative triples correction (T)_Λ (TC-CCD(T)_Λ, TC-DCD(T)_Λ with the unmodified triples feedback).
 
 The equations are the spin-orbital terms generated with Wick's theorem by `tcwick.py` and `kcc_tc.py` (Molpro
 repository, utilities/hubbard), written to `tc_ccd_terms.txt` by `export_tc_terms.py`. Here they are
