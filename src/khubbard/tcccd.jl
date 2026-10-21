@@ -269,9 +269,8 @@ function t3_setup(tc::TCHubbardCC, w::Int)
   end
 end
 
-""" runs `f` with one BLAS thread if Julia runs several threads (the GEMMs are then distributed over the tasks) """
+""" runs `f` with one BLAS thread: the many small and medium GEMMs are distributed over the Julia tasks instead """
 function single_threaded_blas(f)
-  Threads.nthreads() == 1 && return f()
   nb = BLAS.get_num_threads()
   BLAS.set_num_threads(1)
   try
