@@ -24,6 +24,17 @@ res = tc_triples(tc, t2, l2)
 @test abs(res.dE_Lambda - dELambda_test) < epsilon
 @test abs(res.dE_T2 - dET2_test) < epsilon
 
+# the plain paths (no point group, no spin adaptation, no merged pieces) give the same numbers
+tcp = TCHubbardCC(lat, 10, 4.0, J; symmetry=false, spinadapt=false)
+t2p, infop = solve_tcccd(tcp; verbose=false)
+@test infop.converged
+@test abs(tc_energy(tcp, t2p) - ETCCCD_test) < epsilon
+l2p, _ = solve_lambda(tcp, t2p)
+resp = tc_triples(tcp, t2p, l2p; merge=false)
+@test abs(resp.E3 - E3_test) < epsilon
+@test abs(resp.dE_Lambda - dELambda_test) < epsilon
+@test abs(resp.dE_T2 - dET2_test) < epsilon
+
 # TC-DCD (Molpro ugjkdcd with SPINADAPT=2: -13.736149313993) and TC-DCD(T)_Lambda; references from the dense
 # and momentum-blocked Python versions (utilities/hubbard/kcc_tcd.py, kcc_tcm.py)
 ETCDCD_test = -13.736149313994103

@@ -20,9 +20,19 @@ marginals on the momentum-conserving output entries. No contraction over the thr
 
 The triples correction never stores T3: E3 and the feedback ``1/4 ℓ⋅dR_2`` are linear in T3, so they are
 ``T_3⋅L_3`` with left triples vectors from the generated gradients with respect to T3. T3 and the left vectors are
-built slice by slice (positions of one virtual index), each group of skeletons as one GEMM per conserved momentum
-(see `t3eval.jl`). The Newton and Λ solvers work in the space of physical amplitudes (antisymmetric, spin-flip
-symmetric), where the Jacobian has no null space.
+built slice by slice (positions of one index), each group of skeletons as one GEMM per conserved momentum (see
+`t3eval.jl`); pieces of a group with the same factor on one side of the GEMM are merged first. The Newton and Λ
+solvers work in the space of physical amplitudes (antisymmetric, spin-flip symmetric), where the Jacobian has no null
+space.
+
+Two exact reductions are on by default (`TCHubbardCC(...; symmetry=true, spinadapt=true)`; `false` gives the plain
+evaluations, for checks):
+- `spinadapt`: closed-shell singlet relations. The doubles kinds are evaluated for the αβ block only
+  (``X_{αα} = X_{αβ} - P_{ij} X_{αβ}``). The triples are built for the block aab only, in slices over k, and the aaa
+  block enters through ``T_3^{aaa} = T_3^{abc} - T_3^{acb} - T_3^{cba}`` (block aab).
+- `symmetry`: the lattice point group. The doubles kinds are assembled on one entry per orbit, and the triples are
+  summed over the orbit representatives of the slice index with the orbit sizes as weights.
+On 12x12 with 122 electrons they reduce the triples GEMM work 14x and the doubles assembly 16x.
 
 ```julia
 lat = KHubbard.KLattice((3, 4))

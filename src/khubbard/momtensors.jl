@@ -25,6 +25,27 @@ end
 spacesize(sp::MomSpaces, s::Char) = length(sp.orbs[s])
 
 """
+    orbit_reps(sp, space, perms)
+
+Orbits of the positions of a space ('o' or 'v') under orbital permutations (a group that keeps the space): the
+representative (lowest position) of every orbit and the orbit sizes.
+"""
+function orbit_reps(sp::MomSpaces, space::Char, perms::Vector{Vector{Int}})
+  n = spacesize(sp, space)
+  seen = falses(n)
+  reps, sizes = Int[], Float64[]
+  for p in 1:n
+    seen[p] && continue
+    orbit = unique(Int(sp.pos[space][P[sp.orbs[space][p]]]) for P in perms)
+    0 in orbit && error("the permutations do not keep the space '$space'")
+    seen[orbit] .= true
+    push!(reps, p)
+    push!(sizes, length(orbit))
+  end
+  return reps, sizes
+end
+
+"""
     MTLayout(sp, spaces, dirs)
 
 Storage of a momentum-conserving tensor with legs in `spaces` ('o'/'v' per leg) and directions `dirs`
@@ -172,4 +193,90 @@ function physical(X, S::DoublesSymmetry)
     Y[2][n] = 0.5 * (X[2][n] + X[2][S.ijab[n]])
   end
   return Y
+end
+
+"""
+    singlet(X, S)
+
+Closed-shell singlet doubles from the αβ block: ``X_{αα} = X_{αβ} - P_{ij} X_{αβ}`` (with the spin-flip projection of
+the αβ block, see [`physical`](@ref)).
+"""
+function singlet(X, S::DoublesSymmetry)
+  Y = [zero(X[1]), zero(X[2])]
+  @inbounds for n in eachindex(S.ij)
+    S.ij[n] == 0 && continue
+    Y[2][n] = 0.5 * (X[2][n] + X[2][S.ijab[n]])
+  end
+  @inbounds for n in eachindex(S.ij)
+    S.ij[n] == 0 && continue
+    Y[1][n] = Y[2][n] - Y[2][S.ij[n]]
+  end
+  return Y
+end
+
+"""
+    SymTable(L, sp, perms)
+
+Point-group orbits of the stored entries of a doubles layout (legs i, j, a; b from conservation): the image of every
+entry under every permutation (`img[g][n]`, linear indices), one representative per orbit (`reps`) and the
+representative of every entry (`repof`, 0 for absent entries).
+"""
+struct SymTable
+  img::Vector{Vector{Int}}
+  reps::Vector{CartesianIndex{3}}
+  repof::Vector{Int}
+end
+
+function SymTable(L::MTLayout, sp::MomSpaces, perms::Vector{Vector{Int}})
+  lp = L.lastpos
+  lin = LinearIndices(lp)
+  oo, ov = sp.orbs['o'], sp.orbs['v']
+  po, pv = sp.pos['o'], sp.pos['v']
+  img = [zeros(Int, length(lp)) for _ in perms]
+  for (g, P) in enumerate(perms), I in CartesianIndices(lp)
+    lp[I] == 0 && continue
+    i, j, a = Tuple(I)
+    J = (Int(po[P[oo[i]]]), Int(po[P[oo[j]]]), Int(pv[P[ov[a]]]))
+    lp[J...] == pv[P[ov[lp[I]]]] || error("point group does not map the doubles layout onto itself")
+    img[g][lin[I]] = lin[J...]
+  end
+  repof = zeros(Int, length(lp))
+  reps = CartesianIndex{3}[]
+  ci = CartesianIndices(lp)
+  for n in eachindex(repof)
+    lp[n] == 0 && continue
+    r = minimum(img[g][n] for g in eachindex(perms))
+    repof[n] = r
+    r == n && push!(reps, ci[n])
+  end
+  return SymTable(img, reps, repof)
+end
+
+""" average over the point group of every block (symmetric doubles) """
+function symmetrize(X, T::SymTable)
+  G = length(T.img)
+  return [begin
+            Y = zero(B)
+            @inbounds for n in eachindex(B)
+              T.repof[n] == 0 && continue
+              acc = 0.0
+              for g in 1:G
+                acc += B[T.img[g][n]]
+              end
+              Y[n] = acc / G
+            end
+            Y
+          end for B in X]
+end
+
+""" the values on the representatives copied onto their orbits (in place) """
+function fill_orbits!(X, T::SymTable)
+  for B in X
+    @inbounds for n in eachindex(B)
+      r = T.repof[n]
+      (r == 0 || r == n) && continue
+      B[n] = B[r]
+    end
+  end
+  return X
 end

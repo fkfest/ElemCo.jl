@@ -239,12 +239,18 @@ const FOLD_KINDS = (:l3e, :l3d)
 """
     tc_skeletons()
 
-Skeletons of all kinds of the term file (computed once per session).
+Skeletons of all kinds of the term file (computed once per session, the kinds on the Julia threads).
 """
 function tc_skeletons()
   if isempty(SKELETONS)
-    for (k, terms) in read_terms()
-      SKELETONS[Symbol(k)] = skeletons(spin_expand(terms); fold=Symbol(k) in FOLD_KINDS)
+    kinds = collect(read_terms())
+    res = Vector{Vector{Skeleton}}(undef, length(kinds))
+    Threads.@threads :dynamic for n in eachindex(kinds)
+      k, terms = kinds[n]
+      res[n] = skeletons(spin_expand(terms); fold=Symbol(k) in FOLD_KINDS)
+    end
+    for (n, (k, _)) in enumerate(kinds)
+      SKELETONS[Symbol(k)] = res[n]
     end
   end
   return SKELETONS

@@ -360,14 +360,16 @@ function marginal!(R::Vector{Float64}, A::Array{Float64,N1}, lp::Array{Int32,N1}
 end
 
 """
-    assemble!(O, lastpos, coef, C, W)
+    assemble!(O, lastpos, coef, C, W, entries=CartesianIndices(O))
 
-``O[p] += Σ_k coef_k Π_c C_c[k, idx_c(p)] Π_w W_w[k, p_{leg_w}]`` over the entries of the output layout, with the
-group arrays `C` ((pieces x entries, strides per output leg)) and the one-leg functions `W` ((pieces x positions, leg)).
+``O[p] += Σ_k coef_k Π_c C_c[k, idx_c(p)] Π_w W_w[k, p_{leg_w}]`` over the entries of the output layout (or only the
+given `entries`, e.g. point-group representatives), with the group arrays `C` ((pieces x entries, strides per output
+leg)) and the one-leg functions `W` ((pieces x positions, leg)).
 """
-function assemble!(O::Array{Float64,N1}, lp::Array{Int32,N1}, coef::Vector{Float64}, C::Tuple, W::Tuple) where {N1}
+function assemble!(O::Array{Float64,N1}, lp::Array{Int32,N1}, coef::Vector{Float64}, C::Tuple, W::Tuple,
+                   entries=CartesianIndices(O)) where {N1}
   P = length(coef)
-  @inbounds for I in CartesianIndices(O)
+  @inbounds for I in entries
     l = lp[I]
     l == 0 && continue
     pos = (Tuple(I)..., Int(l))
@@ -392,7 +394,7 @@ function assemble_scalar(coef::Vector{Float64}, C::Tuple)
 end
 
 # ----------------------------------------------------------------------------- evaluation
-function eval_skeleton!(O::Array{Float64}, Lout::MTLayout, sk::SkelPlan, mv, pv)
+function eval_skeleton!(O::Array{Float64}, Lout::MTLayout, sk::SkelPlan, mv, pv, entries=nothing)
   P = length(sk.coef)
   C = map(sk.comps) do c
     src = [id > 0 ? mv[id] : pv[-id] for id in c.ids]
@@ -406,7 +408,8 @@ function eval_skeleton!(O::Array{Float64}, Lout::MTLayout, sk::SkelPlan, mv, pv)
     O[] += assemble_scalar(sk.coef, Tuple(C))
     return O
   end
-  return assemble!(O, Lout.lastpos, sk.coef, Tuple(C), Tuple(sk.W))
+  entries === nothing && return assemble!(O, Lout.lastpos, sk.coef, Tuple(C), Tuple(sk.W))
+  return assemble!(O, Lout.lastpos, sk.coef, Tuple(C), Tuple(sk.W), entries)
 end
 
 """
@@ -446,12 +449,13 @@ function components(K::KindPlan, layouts, wv, amps::Dict{Symbol,Any}; need=K.nee
 end
 
 """
-    evaluate(K, layouts, wv, amps)
+    evaluate(K, layouts, wv, amps; entries=nothing)
 
-Sum of all skeletons of a kind for the amplitudes `amps` (name => canonical blocks): the canonical output blocks.
-Marginals, pairs and skeletons are distributed over the Julia threads.
+Sum of all skeletons of a kind for the amplitudes `amps` (name => canonical blocks): the canonical output blocks
+(with `entries` only those entries of the output layout). Marginals, pairs and skeletons are distributed over the
+Julia threads.
 """
-function evaluate(K::KindPlan, layouts, wv, amps::Dict{Symbol,Any})
+function evaluate(K::KindPlan, layouts, wv, amps::Dict{Symbol,Any}; entries=nothing)
   mv, pv = components(K, layouts, wv, amps)
   nt = max(min(Threads.nthreads(), length(K.skels)), 1)
   tasks = map(1:nt) do t
@@ -459,7 +463,7 @@ function evaluate(K::KindPlan, layouts, wv, amps::Dict{Symbol,Any})
       local part = [newdata(K.layout) for _ in 1:K.nblocks]
       for n in t:nt:length(K.skels)
         local sk = K.skels[n]
-        eval_skeleton!(part[sk.outblock], K.layout, sk, mv, pv)
+        eval_skeleton!(part[sk.outblock], K.layout, sk, mv, pv, entries)
       end
       part
     end
